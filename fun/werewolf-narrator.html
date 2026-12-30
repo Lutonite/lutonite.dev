@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Werewolf narrator's book</title>
+<meta name="claude:search" content="A phone helper for the narrator or moderator of Werewolf (also like Mafia). It gives the lines to read aloud, records each night's actions and day votes, works out who died, and checks for a winner. Dark at night, light by day.">
+<style>
+/* one column: phase header, script card, choices, private village list, chronicle */
+:root{color-scheme:dark;--bg:#111726;--card:#1b2338;--ink:#e8e6f2;--mute:#9ba3bd;--line:#323c59;--accent:#f0c35a;--onaccent:#1a1508;--blood:#ef7b72;
+--display:'IM Fell English',Georgia,serif;--body:'Alegreya Sans',system-ui,sans-serif}
+:root.day{color-scheme:light;--bg:#e9eef3;--card:#fff;--ink:#1c2436;--mute:#55607a;--line:#c5cedb;--accent:#7a4f0c;--onaccent:#fff;--blood:#a52d27}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 var(--body)}
+main{max-width:620px;margin:0 auto;padding:16px 16px 48px;display:flex;flex-direction:column;gap:14px}
+h1,h2{font-family:var(--display);font-weight:400;margin:0;text-wrap:balance}h1{font-size:30px}h2{font-size:21px}
+.say{background:var(--card);border-left:4px solid var(--accent);border-radius:4px;padding:14px 16px;font:23px/1.4 var(--display)}
+.label{display:block;font:700 13px var(--body);color:var(--accent);margin-bottom:6px}
+.note{color:var(--mute);margin:0}.warn{color:var(--blood);font-weight:700;margin:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+button{font:500 17px var(--body);color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:11px 12px;cursor:pointer;min-height:46px}
+button[aria-pressed=true]{border:2px solid var(--accent);font-weight:700}
+button.go{background:var(--accent);color:var(--onaccent);border-color:var(--accent);font-weight:700}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>.go{flex:1}
+textarea,input,select{font:17px var(--body);color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}
+textarea{width:100%;min-height:190px}
+.count{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:6px 0;gap:8px}
+.count b{display:inline-block;min-width:34px;text-align:center;font-variant-numeric:tabular-nums}
+.count button{min-width:46px}
+details{border-top:1px solid var(--line);padding-top:10px}summary{cursor:pointer;font-weight:700}
+ul{list-style:none;padding:0;margin:8px 0}li{padding:5px 0;border-bottom:1px solid var(--line)}
+.dead{color:var(--mute);text-decoration:line-through}
+.timer{font:52px var(--display);font-variant-numeric:tabular-nums}
+</style>
+<link href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;500;700&family=IM+Fell+English&display=swap" rel="stylesheet">
+</head>
+<body>
+<main id="app"></main>
+<script>
+const KEY='ww-narrator-v1';
+const NAMES={wolf:'Werewolf',seer:'Seer',doctor:'Salvateur',witch:'Witch',hunter:'Hunter',cupid:'Cupid',white:'White Werewolf',judge:'Stuttering Judge',hound:'Wolf-Hound',villager:'Villager'};
+const fresh=()=>({phase:'setup',text:'',counts:{wolf:2,seer:1,doctor:1,witch:0,hunter:0,cupid:0,white:1,judge:1,hound:1},deal:'cards',reveal:true,players:[],night:0,step:0,steps:[],sel:[],act:{},potions:{heal:true,poison:true},lastSave:null,lovers:[],log:[],hunters:[],judgeUsed:false,second:false,revote:false,after:null,news:[],winner:null,events:true,captainOn:true,captain:null,electing:false,deck:[],ev:null,evUsed:false,perm:[]});
+let S=fresh(),H=[],tick=null,left=300;
+const hot=window.claude&&window.claude.hot;
+function load(d){try{const x=(d&&d.S)?d:JSON.parse(localStorage.getItem(KEY));if(x&&x.S){S=x.S;H=x.H||[];migrate()}}catch(e){}}
+function migrate(){if(S.counts.hound===undefined)S.counts.hound=['setup','end'].includes(S.phase)?1:0;
+const d=fresh();for(const k in d)if(S[k]===undefined&&k!=='counts')S[k]=d[k];
+if(S.counts.white===undefined){const v=['setup','end'].includes(S.phase)?1:0;S.counts.white=v;S.counts.judge=v}}
+function store(){try{localStorage.setItem(KEY,JSON.stringify({S,H}))}catch(e){}}
+function commit(){H.push(JSON.stringify(S));if(H.length>40)H.shift()}
+const $=(t,a={},...k)=>{const e=document.createElement(t);for(const[n,v]of Object.entries(a)){if(n.startsWith('on'))e[n]=v;else if(v!==false&&v!=null)e.setAttribute(n,v===true?'':v)}e.append(...k.filter(x=>x!==null&&x!==false&&x!==undefined));return e};
+const P=i=>S.players[i];
+const alive=()=>S.players.map((p,i)=>i).filter(i=>P(i).alive);
+const holders=r=>S.players.map((p,i)=>i).filter(i=>P(i).role===r);
+const isWolf=i=>P(i).role==='wolf'||P(i).role==='white'||(P(i).role==='hound'&&!!P(i).wolfSide);
+const pack=()=>S.players.map((p,i)=>i).filter(isWolf);
+const names=a=>a.map(i=>P(i).name).join(' and ');
+const say=t=>$('div',{class:'say'},$('span',{class:'label'},'Read aloud'),t);
+const note=t=>$('p',{class:'note'},t);
+const warn=t=>$('p',{class:'warn'},t);
+const go=(t,f,off)=>$('button',{class:'go',onclick:f,disabled:!!off},t);
+function picker(ids,max,label){return $('div',{class:'grid'},...ids.map(i=>$('button',{'aria-pressed':S.sel.includes(i)?'true':'false',onclick:()=>{const k=S.sel.indexOf(i);if(k>=0)S.sel.splice(k,1);else{if(S.sel.length>=max)S.sel.shift();S.sel.push(i)}render()}},P(i).name+(label?label(i):''))))}
+
+
+/* New Moon events: [key, name, when, text to read, narrator note] */
+const EV=[
+['sleepwalk','Somnambulism','Permanent','From now on the Seer talks in their sleep: each role they discover is announced to everyone, without the name of the player.','The Seer step now gives you the line to announce.'],
+['touch','Touch of Death','Permanent','From now on the werewolves must touch their victim. No touch, no victim.','If nobody is touched, tap No victim tonight.'],
+['executioner','The Executioner','Permanent','The village appoints an executioner. Only they see the cards of those the village votes out.','Hold a quick vote for the executioner. Vote deaths are no longer announced with a role.'],
+['burial','Burial','Permanent','From now on the roles of the werewolves’ victims stay buried and unknown.','The app hides them in the morning announcement.'],
+['agent','Double Agent','Now','The first player who left the game points to someone who is not a werewolf. That person learns who the wolves are and secretly helps them.','Show the chosen player the werewolves while everyone else has eyes closed. The app does not change their team.'],
+['rascal','The Little Rascal','Today','The youngest villager runs for help. Their vote counts three times.','Count it when you tally today’s vote.'],
+['backfire','Backfire','Tonight','Tonight, a plain villager attacked by the wolves joins them instead. Anyone else survives, and the first werewolf to their left dies.','The werewolf step handles it.'],
+['unhappy','Dissatisfaction','Today','If the village votes out someone who is not a werewolf, it votes again at once, without debate.','The app starts the second vote.'],
+['influence','Influences','Today','Today you vote one at a time, each pointing in turn.','Go round the table in order.'],
+['fullmoon','Full Moon Rising','Tonight','Tonight the roles are turned around: the werewolves may spy like the Seer, while the Seer, Witch and Hunter hunt together.','Run this night by hand: let the wolves look at one card, then have Seer, Witch and Hunter choose a victim and tap it in the werewolf step.'],
+['enthusiasm','Enthusiasm','Today','If the village votes out a werewolf, it votes again at once, without debate.','The app starts the second vote.'],
+['specter','The Specter','Tonight','Tonight’s victim of the werewolves does not die but becomes one of them. One of the old wolves leaves in exchange.','The werewolf step asks which old wolf leaves.'],
+['miracle','Miracle','Now','The last victim of the werewolves only fainted. They return as a plain villager.','The app has brought them back.'],
+['manners','Good Manners','Today','Speak one at a time, in turn. Whoever interrupts loses their vote today.','You keep order.'],
+['philippe','Saint Philippe','Now','The village elects a new Captain, who must swear an oath.','The election comes before the vote.'],
+['coin','Heads or Tails','Today','After the verdict a coin is tossed. Heads, the accused dies. Tails, they are spared.','The app tosses the coin when you eliminate.'],
+['woods','Woodland Gathering','Today','The women gather in the forest: no debate and no vote for them, and the men may not vote against them. The Witch gets a potion back.','The app has returned one used potion, if there was one.'],
+['radiant','Radiant Sunday','Now','A calm, bright day. Nothing changes.',''],
+['ball','Saturday Evening Ball','Today','The younger half of the village goes dancing: no debate or vote for them, and nobody may vote against them.','Young werewolves neither hunt nor get eaten tonight.'],
+['eclipse','Eclipse','Today','Turn your backs to the circle and debate without looking. Whoever turns around loses their vote.',''],
+['pact','Pact with the Devil','Today','The accused may make a pact and survive. If their side then loses, they sit out the next game.','If they accept, tap Tie or no one.'],
+['flood','Flood','Today','Women shelter in the church, men in the inn. No vote today. Tonight the wolves hunt only inside their own shelter.','With 6 or more alive, a wolf in each shelter means two victims.'],
+['fools','April Fools’','Today','Powers swap: Witch with Seer, Hunter with Little Girl, Salvateur with Elder. Lovers must vote against each other, and neither dies of grief.','Run the swaps by hand.'],
+['harvest','End of the Harvest','Now','The harvest is in. Nothing changes.',''],
+['distrust','Great Distrust','Today','Each of you secretly names your two closest friends. Anyone nobody names leaves the game.','Tap every player who got no votes.'],
+['seniors','Luncheon for Seniors','Today','The older half of the village goes to a banquet: no debate or vote for them, and nobody may vote against them.',''],
+['punish','Punishment','Today','The last player who left chooses a suspect, who dies unless two people speak up for them.','Do this before the vote. If nobody vouches, eliminate them as today’s vote or note it aloud.'],
+['hunt','Gone Hunting','Today','The men go hunting: no debate or vote for them, and nobody may vote against them.','The werewolves cannot eat the men tonight, and male wolves do not hunt.'],
+['words','Not Me, Nor the Wolf','Today','Nobody may say “wolf” or “me”. Say either and you lose your vote.','You keep watch.'],
+['monday','Bleak Monday','Now','A dull grey day. Nothing changes.',''],
+['nightmare','Nightmare','Today','No debate. Starting left of the last player who left, each of you accuses one person. The most accused is eliminated.','Tap the most accused, then Eliminate.'],
+...[['two players they point to, the Seer, the wolves, the Witch or the Captain'],['what the werewolves wear or whether they are men or women'],['what the Seer has seen, where the wolves sit, their jewellery, or the asker'],['the asker’s own role, the Captain, the place you play, or smoking'],['the wolves, or a pointed-at player and their neighbours']].map((t,i)=>['spirit'+i,'Spiritualism '+(i+1),'Now','The player to the left of the last one eliminated becomes the medium and may ask the first eliminated player one yes or no question about '+t[0]+'.','Hold hands round the table. The spirit answers only yes or no.'])];
+const ev=k=>EV.find(e=>e[0]===k);
+const active=k=>S.ev===k||S.perm.includes(k);
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function play(k){commit();const e=ev(k);S.ev=k;S.evUsed=false;S.deck=S.deck.filter(x=>x!==k);if(e[2]==='Permanent'&&!S.perm.includes(k))S.perm.push(k);
+if(k==='miracle'){const hit=S.news.find(d=>d.why==='werewolves');if(hit){const back=S.news.filter(d=>d===hit||d.why==='heartbreak').map(d=>d.i);back.forEach(i=>P(i).alive=true);S.hunters=S.hunters.filter(i=>!back.includes(i));S.news=S.news.filter(d=>!back.includes(d.i));P(hit.i).role='villager';P(hit.i).wolfSide=false;S.lovers=S.lovers.includes(hit.i)?[]:S.lovers;S.log.push('Miracle: '+names(back)+' returned')}}
+if(k==='philippe'){S.captain=null;S.captainOn=true}
+if(k==='woods'){if(!S.potions.heal)S.potions.heal=true;else S.potions.poison=true}
+S.log.push('Event, morning '+S.night+': '+e[1]);render()}
+function eventCard(){if(!S.events||S.night<2)return[];const e=S.ev&&ev(S.ev);
+if(e)return[$('h2',{},'Event: '+e[1]),note(e[2]==='Permanent'?'Lasts for the rest of the game.':e[2]==='Now'?'Takes effect now.':e[2]==='Today'?'Applies to today.':'Applies to the coming night.'),say(e[3]),e[4]?note('Narrator: '+e[4]):null];
+if(!S.deck.length)S.deck=shuffle(EV.map(x=>x[0]).filter(k=>!S.perm.includes(k)));
+const pick=$('select',{id:'pickev','aria-label':'Choose a specific event card',onchange:x=>{if(x.target.value)play(x.target.value)}},$('option',{value:''},'Or choose a card…'),...EV.map(x=>$('option',{value:x[0]},x[1])));
+return[$('h2',{},'New Moon event'),note('The last player eliminated draws the card. Optional each morning.'),$('button',{onclick:()=>play(S.deck[0])},'Draw an event card'),pick]}
+
+/* ---------- Captain ---------- */
+function election(){return[$('h1',{},'Electing the Captain'),say('Who will lead the village? Candidates, make your case. Then, on three, point at your choice. The Captain’s vote counts twice.'),picker(alive(),1),
+go('Make Captain',()=>{commit();S.captain=S.sel[0];S.electing=false;S.log.push(P(S.captain).name+' became Captain');S.sel=[];render()},S.sel.length!==1),
+$('button',{onclick:()=>{commit();S.electing=false;S.sel=[];render()}},'Not now')]}
+function successor(){return[$('h1',{},'The Captain has fallen'),say(P(S.captain).name+', with your last breath, name the next Captain.'),picker(alive(),1),
+go('Name successor',()=>{commit();S.captain=S.sel[0];S.log.push(P(S.captain).name+' became Captain');S.sel=[];proceed();H.pop()},S.sel.length!==1),
+$('button',{onclick:()=>{commit();S.captain=null;proceed();H.pop()}},'No successor')]}
+
+/* ---------- setup ---------- */
+function list(){return S.text.split('\n').map(s=>s.trim()).filter(Boolean)}
+function specials(){return Object.values(S.counts).reduce((a,b)=>a+b,0)}
+function problem(){const n=list();if(n.length<5)return'Add at least 5 players, one name per line.';
+if(new Set(n.map(s=>s.toLowerCase())).size<n.length)return'Two players share a name. Add an initial to one.';
+if(specials()>n.length)return'More roles than players. Remove a role.';
+const w=S.counts.wolf+S.counts.white;if(w<1||w*2>=n.length)return'Werewolves need to be at least 1 and fewer than half the table.';return''}
+function setup(){const out=[$('h1',{},"Werewolf narrator's book"),note('Add the players and pick the roles. Do not include yourself.')];
+const msg=$('p',{class:'warn'}),vill=note(''),start=go('Start game',begin);
+const upd=()=>{const p=problem(),n=list().length;msg.textContent=p;start.disabled=!!p;vill.textContent=n+' players, '+Math.max(0,n-specials())+' plain villagers. A common start is about 1 werewolf per 4 players.'};
+out.push($('textarea',{id:'names','aria-label':'Player names, one per line',placeholder:'Ana\nBen\nChi\n…one name per line',oninput:e=>{S.text=e.target.value;store();upd()}},S.text));
+const box=$('div');for(const r of Object.keys(S.counts)){const multi=r==='wolf';const set=d=>{S.counts[r]=Math.max(0,Math.min(multi?8:1,S.counts[r]+d));render()};
+box.append($('div',{class:'count'},$('span',{},NAMES[r]+(r==='doctor'?' (Defender)':r==='white'?' (Loup-Garou Blanc)':r==='judge'?' (Juge Bègue)':r==='hound'?' (Chien-Loup)':'')),$('span',{},$('button',{'aria-label':'Fewer '+NAMES[r],onclick:()=>set(-1)},'−'),$('b',{},String(S.counts[r])),$('button',{'aria-label':'More '+NAMES[r],onclick:()=>set(1)},'+'))))}
+out.push(box,vill,$('h2',{},'Who deals the roles?'),$('div',{class:'grid'},...[['cards','I deal real cards'],['app','The app deals']].map(([v,t])=>$('button',{'aria-pressed':S.deal===v?'true':'false',onclick:()=>{S.deal=v;render()}},t))),
+note(S.deal==='cards'?'On night 1 you tap whoever opens their eyes, and the app remembers them.':'You get a private list to whisper or show each player their role.'),
+$('button',{'aria-pressed':S.reveal?'true':'false',onclick:()=>{S.reveal=!S.reveal;render()}},S.reveal?'Roles are revealed on death':'Roles stay hidden on death'),$('button',{'aria-pressed':S.events?'true':'false',onclick:()=>{S.events=!S.events;render()}},S.events?'New Moon event cards: on':'New Moon event cards: off'),
+$('button',{'aria-pressed':S.captainOn?'true':'false',onclick:()=>{S.captainOn=!S.captainOn;render()}},S.captainOn?'Captain election: on':'Captain election: off'),msg,start);
+upd();return out}
+function begin(){if(problem())return;commit();S.players=list().map(n=>({name:n,alive:true,role:null}));
+if(S.deal==='app'){const d=[];for(const[r,c]of Object.entries(S.counts))for(let i=0;i<c;i++)d.push(r);while(d.length<S.players.length)d.push('villager');
+for(let i=d.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[d[i],d[j]]=[d[j],d[i]]}S.players.forEach((p,i)=>p.role=d[i]);S.phase='dealt'}else{S.phase='intro'}render()}
+function dealt(){return[$('h1',{},'Tell each player their role'),note('Keep this screen to yourself.'),$('ul',{},...S.players.map(p=>$('li',{},p.name+': '+NAMES[p.role]))),go('Everyone knows their role',()=>{commit();S.phase='intro';render()})]}
+function intro(){return[$('h1',{},'Before the first night'),say('Welcome to the village. By day you are all neighbours. By night, some of you are werewolves. Look at your role, keep it secret, and do not speak of it unless you wish to bluff.'),say('When I say sleep, close your eyes. Open them only when I call you. Tap the table gently while eyes are closed, to hide any noise.'),go('Begin night 1',startNight)]}
+
+/* ---------- night ---------- */
+function startNight(){commit();S.night++;S.phase='night';S.step=0;S.sel=[];S.second=false;S.revote=false;S.act={extra:null,wolf2:null,white:null,wolf:null,save:null,heal:false,poison:null,seen:null};const c=S.counts,f=S.night===1,s=['sleep'];
+if(f&&c.cupid)s.push('cupid','lovers');if(f&&c.hound)s.push('hound');if(c.doctor)s.push('doctor');s.push('wolf');if(c.white&&((f&&S.deal==='cards')||S.night%2===0))s.push('white');if(c.witch)s.push('witch');if(f&&c.hunter&&S.deal==='cards')s.push('hunter');if(c.seer)s.push('seer');if(f&&c.judge)s.push('judge');S.steps=s;render()}
+function next(){S.sel=[];S.act.seen=null;S.step++;if(S.step>=S.steps.length)dawn();render()}
+/* In card mode, record who holds a role the first time it wakes */
+function identify(role){const team=role==='wolf',need=team?S.counts.wolf+S.counts.white:S.counts[role];if((team?holders('wolf').concat(holders('white')):holders(role)).length>=need)return null;
+const free=alive().filter(i=>!P(i).role);return[team&&pack().length?note(names(holders('hound'))+' (Wolf-Hound) wakes with the pack. Tap only the others.'):null,note('Tap '+(need>1?'all '+need+' players':'the player')+' who opened their eyes.'),picker(free,need),go('Remember '+NAMES[role],()=>{commit();S.sel.forEach(i=>P(i).role=role);S.sel=[];render()},S.sel.length!==need)]}
+const out_=r=>{const h=r==='wolf'?pack():holders(r);return h.length?!h.some(i=>P(i).alive):S.night>1};
+function night(){const k=S.steps[S.step],o=[$('h1',{},'Night '+S.night),note('Step '+(S.step+1)+' of '+S.steps.length)];
+const done=(t,f,off)=>o.push(go(t||'Done, next',()=>{commit();f&&f();next()},off));
+if(k==='sleep'){o.push(say(S.night===1?'Night falls over the village. Everyone, close your eyes and sleep.':'The sun sets once more. Everyone, close your eyes and sleep.'),note('Wait until every pair of eyes is shut.'));done();return o}
+const role=k==='lovers'?null:k,dead=role&&out_(role);
+const lines={cupid:'Cupid, wake up. Point to two people who will fall in love.',lovers:'I will tap two shoulders. If I tapped you, open your eyes and meet your beloved. Now close them again.',doctor:'Salvateur, wake up. Who will you protect tonight?',wolf:'Werewolves, wake up. Find each other and silently choose your victim.',witch:'Witch, wake up. This is tonight’s victim. Will you use your healing potion? Will you use your poison?',seer:'Seer, wake up. Point to the player whose true nature you wish to see.',hunter:'Hunter, open your eyes so I may know you.',white:S.night===1?'White Werewolf, wake up so I may know you.':'White Werewolf, wake up, alone. Do you wish to devour one of the werewolves?',hound:'Wolf-Hound, wake up. Will you live as a villager, or join the werewolves? Show me your choice.',judge:'Stuttering Judge, wake up and show me the signal you will use to call a second vote.'};
+o.push(say(lines[k]));
+if(dead){o.push(warn('The '+NAMES[role]+' is out of the game. Read the line anyway, pause about 10 seconds, then move on so nobody can tell.'));o.push(say(NAMES[role]+', go back to sleep.'));done();return o}
+if(role&&role!=='white'){const id=identify(role);if(id)return o.concat(id)}
+if(k==='cupid'){o.push(picker(alive(),2),note('Cupid may choose themselves.'));done('Link these two',()=>S.lovers=[...S.sel],S.sel.length!==2);return o}
+if(k==='lovers'){o.push(note('Tap the shoulders of '+names(S.lovers)+'. If one dies, the other dies too.'));done();return o}
+if(k==='hunter'){o.push(note(names(holders('hunter'))+' is the Hunter.'),say('Hunter, close your eyes.'));done();return o}
+if(k==='hound'){const h=holders('hound')[0];o.push(note(P(h).name+' chooses, for the whole game:'),$('div',{class:'grid'},...[[false,'Villager'],[true,'Werewolf']].map(([v,t])=>$('button',{'aria-pressed':P(h).wolfSide===v?'true':'false',onclick:()=>{P(h).wolfSide=v;render()}},t))),say('Wolf-Hound, go back to sleep.'));done(null,null,P(h).wolfSide===undefined);return o}
+ if(k==='judge'){o.push(note(names(holders('judge'))+' is the Stuttering Judge. Memorise the signal. It works once per game, during a vote.'),say('Stuttering Judge, go back to sleep.'));done();return o}
+ if(k==='white'){if(!holders('white').length){o.push(note('Tap which of the werewolves opened their eyes.'),picker(holders('wolf'),1),go('Remember White Werewolf',()=>{commit();P(S.sel[0]).role='white';S.sel=[];render()},S.sel.length!==1));return o}
+if(S.night===1){o.push(note(names(holders('white'))+' is the White Werewolf. No extra kill tonight; it starts on night 2.'),say('White Werewolf, go back to sleep.'));done();return o}
+const ids=pack().filter(i=>P(i).alive&&P(i).role!=='white');o.push(ids.length?note('Tap a werewolf, or leave empty to spare them all. The Salvateur and Witch’s healing do not stop this.'):note('No other werewolf is left. Pause, then move on.'),picker(ids,1),say('White Werewolf, go back to sleep.'));done(null,()=>{S.act.white=S.sel.length?S.sel[0]:null});return o}
+ if(k==='doctor'){const ids=alive().filter(i=>i!==S.lastSave);o.push(picker(ids,1));if(S.lastSave!==null&&P(S.lastSave).alive)o.push(note(P(S.lastSave).name+' was protected last night and cannot be picked again.'));o.push(say('Salvateur, go back to sleep.'));done(null,()=>{S.act.save=S.sel[0];S.lastSave=S.sel[0]},S.sel.length!==1);return o}
+if(k==='wolf'){const two=active('flood')&&alive().length>=6,v=S.sel[0];
+const turn=v!==undefined&&(active('specter')||(active('backfire')&&P(v).role&&P(v).role!=='villager'));
+o.push(note('Awake: '+names(pack().filter(i=>P(i).alive))),S.ev?note('Event in play: '+ev(S.ev)[1]+(two?'. Tap up to two victims.':'')):null,active('touch')?warn('The wolves must touch their victim.'):null,picker(alive().filter(i=>!isWolf(i)),two?2:1));
+if(turn)o.push(note(active('specter')?'Tap the old werewolf who leaves.':'Not a plain villager: tap the first werewolf to their left.'),$('div',{class:'grid'},...pack().filter(i=>P(i).alive).map(i=>$('button',{'aria-pressed':S.act.extra===i?'true':'false',onclick:()=>{S.act.extra=i;render()}},P(i).name))));
+o.push(say('Werewolves, go back to sleep.'));
+done('Confirm victim',()=>{S.act.wolf=S.sel[0];S.act.wolf2=two&&S.sel.length>1?S.sel[1]:null},!S.sel.length||(turn&&S.act.extra===null));o.push($('button',{onclick:()=>{commit();next()}},'No victim tonight'));return o}
+if(k==='witch'){const v=S.act.wolf;o.push(note(v===null?'The werewolves chose nobody.':'Point to the victim: '+P(v).name+'.'));
+if(S.potions.heal&&v!==null)o.push($('button',{'aria-pressed':S.act.heal?'true':'false',onclick:()=>{S.act.heal=!S.act.heal;render()}},S.act.heal?'Healing '+P(v).name:'Use healing potion'));else if(!S.potions.heal)o.push(note('Healing potion already used.'));
+if(S.potions.poison)o.push(note('Poison (tap a player, or leave empty):'),picker(alive(),1));else o.push(note('Poison already used.'));
+o.push(say('Witch, go back to sleep.'));done(null,()=>{if(S.act.heal)S.potions.heal=false;if(S.sel.length){S.act.poison=S.sel[0];S.potions.poison=false}});return o}
+if(k==='seer'){o.push(picker(alive().filter(i=>P(i).role!=='seer'),1));if(S.sel.length){const w=isWolf(S.sel[0]);o.push($('p',{class:w?'warn':''},w?'👍 Werewolf. Give a thumbs up.':'👎 Not a werewolf. Give a thumbs down.'));if(active('sleepwalk'))o.push(say('The Seer murmurs in their sleep… they have seen: '+NAMES[P(S.sel[0]).role||'villager']+'.'))}
+o.push(say('Seer, go back to sleep.'));done(null,()=>S.act.seen=S.sel[0],S.sel.length!==1);return o}
+return o}
+
+/* ---------- deaths, dawn, day ---------- */
+function kill(i,why,out){if(i===null||i===undefined||!P(i).alive)return;P(i).alive=false;out.push({i,why});if(P(i).role==='hunter')S.hunters.push(i);
+if(S.lovers.includes(i))S.lovers.forEach(j=>{if(j!==i)kill(j,'heartbreak',out)})}
+function record(when,out,extra){S.log.push(when+': '+(out.length?out.map(d=>P(d.i).name+' ('+NAMES[P(d.i).role||'villager']+', '+d.why+')').join(', '):extra||'nobody died'))}
+function dawn(){const a=S.act,out=[];const prey=a.wolf;let turned=null;const hitWolf=prey!==null&&prey!==a.save&&!a.heal;
+if(hitWolf){const plain=!P(prey).role||P(prey).role==='villager';
+if(active('specter')||(active('backfire')&&plain)){P(prey).role='wolf';turned=prey;if(active('specter'))kill(a.extra,'the Specter',out)}
+else if(active('backfire'))kill(a.extra,'backfire',out);else kill(prey,'werewolves',out)}
+if(a.wolf2!==null&&a.wolf2!==a.save)kill(a.wolf2,'werewolves',out);kill(a.white,'White Werewolf',out);kill(a.poison,'poison',out);
+let extra='nobody died';if(prey!==null&&!out.some(d=>d.i===prey))extra=P(prey).name+' was attacked and survived';
+if(turned!==null)extra=P(turned).name+' joined the werewolves';
+record('Night '+S.night,out,extra);S.ev=null;S.turned=turned;S.news=out;S.phase='dawn';S.after='day';S.sel=[]}
+const shown=d=>S.reveal&&!(active('burial')&&d.why==='werewolves')&&!(active('executioner')&&d.why==='vote');
+function fallen(){return S.news.map(d=>P(d.i).name+(!shown(d)?'':P(d.i).role?', the '+NAMES[P(d.i).role]:' (turn over your card)')).join(' … and ')}
+function winner(){const a=alive(),w=a.filter(isWolf).length,white=a.some(i=>P(i).role==='white');
+if(a.length===2&&S.lovers.length===2&&a.every(i=>S.lovers.includes(i))&&w===1)return'The lovers';if(!a.length)return'Nobody';if(!w)return'The village';if(white&&a.length===1)return'The White Werewolf';return w===a.length?'The werewolves':null}
+function proceed(){commit();S.sel=[];S.news=[];if(S.hunters.length){S.phase='hunter';render();return}
+const w=winner();if(w){S.winner=w;S.phase='end';render();return}if(S.after==='night'){if(S.captain!==null&&!P(S.captain).alive){S.phase='successor';render();return}startNight();H.pop();return}if(S.captain!==null&&!P(S.captain).alive){S.phase='successor';render();return}
+S.revote=S.after==='revote';S.phase='day';S.electing=!S.revote&&S.captainOn&&S.captain===null;left=300;render()}
+function dawnView(){return[$('h1',{},'Morning '+S.night),say(S.news.length?'The village wakes. Open your eyes… all except '+fallen()+'.':'The village wakes. Open your eyes. A miracle: everyone survived the night.'),
+S.news.length?say('The fallen may not speak, signal or vote for the rest of the game.'):null,
+S.turned!==null&&S.turned!==undefined?warn('Private: tap '+P(S.turned).name+' so they know they are now a werewolf.'):null,
+note('Private: '+(S.log.filter(l=>l.startsWith('Night')).pop()||'')),...eventCard(),go('Continue',proceed)]}
+function hunterView(){const h=S.hunters[0];return[$('h1',{},'The Hunter’s last shot'),say(P(h).name+' was the Hunter. With your dying breath, choose one player to take with you.'),picker(alive(),1),
+go('Fire',()=>{commit();const out=[];const t=S.sel[0];S.hunters.shift();kill(t,'Hunter',out);record('Hunter’s shot',out);S.news=out;S.sel=[];S.phase='shot';render()},S.sel.length!==1)]}
+function shot(){return[$('h1',{},'A shot rings out'),say('The Hunter’s shot finds '+fallen()+'.'),go('Continue',proceed)]}
+function clock(){const e=document.getElementById('clock');if(e)e.textContent=Math.floor(left/60)+':'+String(left%60).padStart(2,'0')}
+function stop(){clearInterval(tick);tick=null}
+function day(){if(S.electing)return election();
+const many=active('distrust'),flood=active('flood');const t=$('div',{class:'timer',id:'clock'},Math.floor(left/60)+':'+String(left%60).padStart(2,'0'));
+const judge=!S.judgeUsed&&holders('judge').some(i=>P(i).alive);
+const after=out=>{let again=false;const hit=out.find(d=>d.why==='vote');
+if(!S.evUsed&&(S.ev==='enthusiasm'||S.ev==='unhappy')){if(hit&&isWolf(hit.i)===(S.ev==='enthusiasm'))again=true;S.evUsed=true}
+if(S.second){S.judgeUsed=true;S.second=false;again=true}S.after=again?'revote':'night';S.revote=false};
+const top=S.revote?[$('h1',{},'Day '+S.night+', second vote'),say('The village votes again, right now, with no debate.')]:[$('h1',{},'Day '+S.night),say('Werewolves walk among you. Discuss, accuse, defend yourselves.'),t,
+$('div',{class:'row'},$('button',{onclick:()=>{if(tick){stop()}else tick=setInterval(()=>{if(left>0)left--;clock();if(!left)stop()},1000);render()}},tick?'Pause timer':'Start timer'),$('button',{onclick:()=>{stop();left=300;render()}},'Reset to 5:00'))];
+return[...top,
+S.ev?note('Event today: '+ev(S.ev)[1]+'. '+ev(S.ev)[3]):null,
+S.captain!==null&&P(S.captain).alive?note('Captain: '+P(S.captain).name+'. Their vote counts twice, and they settle a tie.'):null,
+S.captainOn&&S.captain===null?$('button',{onclick:()=>{S.electing=true;S.sel=[];render()}},'Elect the Captain'):null,
+flood?warn('Flood: no vote today.'):say('Time to vote. On the count of three, point at the player you want to eliminate. Three, two, one.'),
+flood?null:note(many?'Tap everyone who received no votes.':'Tap who got the most votes.'),flood?null:picker(alive(),many?99:1),
+judge?$('button',{'aria-pressed':S.second?'true':'false',onclick:()=>{S.second=!S.second;render()}},S.second?'Judge signalled: a second vote will follow':'Private: the Judge gave the signal'):null,
+flood?null:go('Eliminate',()=>{stop();commit();const out=[];S.spared=null;if(active('coin')&&Math.random()<.5){S.spared=S.sel[0];record('Day '+S.night,out,P(S.spared).name+' was saved by the coin')}else{S.sel.forEach(i=>kill(i,'vote',out));record('Day '+S.night,out)}S.news=out;after(out);S.sel=[];S.phase='verdict';render()},!S.sel.length),
+$('button',{onclick:()=>{stop();commit();S.spared=null;record('Day '+S.night,[],'no one eliminated');S.news=[];after([]);S.phase='verdict';render()}},flood?'No vote today':'Tie or no one')]}
+function verdict(){return[$('h1',{},'The village has spoken'),say(S.news.length?'The village has decided. We say goodbye to '+fallen()+'.':S.spared!==null&&S.spared!==undefined?'The coin shows tails. '+P(S.spared).name+' is spared.':'No one is eliminated today.'),go(S.after==='revote'?'Continue to the second vote':'Continue to nightfall',proceed)]}
+function end(){const t={'The village':'The last werewolf has fallen. The village wins!','The werewolves':'The werewolves can no longer be stopped. The werewolves win!','The lovers':'Against all odds, only the lovers remain. The lovers win!','Nobody':'The village stands empty. Nobody wins.','The White Werewolf':'Only the White Werewolf is left standing. The White Werewolf wins alone!'};
+return[$('h1',{},S.winner+(S.winner==='The werewolves'||S.winner==='The lovers'?' win':' wins')),say(t[S.winner]),$('ul',{},...S.players.map(p=>$('li',{},p.name+': '+NAMES[p.role||'villager']))),
+go('New game, same players',()=>{const{text,counts,deal,reveal,events,captainOn}=S;S=Object.assign(fresh(),{text,counts,deal,reveal,events,captainOn});H=[];render()})]}
+
+let armed=false,lastPhase='';
+function render(){const V={setup,dealt,intro,night,dawn:dawnView,day,hunter:hunterView,successor,shot,verdict,end};
+document.documentElement.classList.toggle('day',['dawn','day','verdict','end'].includes(S.phase));
+const app=document.getElementById('app');app.replaceChildren(...V[S.phase]().filter(Boolean));
+if(S.phase!=='setup'){
+if(S.players.length){app.append($('details',{id:'village',open:open.village},$('summary',{},'Village, private ('+alive().length+' alive)'),$('ul',{},...S.players.map((p,i)=>$('li',{class:p.alive?'':'dead'},p.name+': '+(p.role?NAMES[p.role]:'unknown or villager')+(S.lovers.includes(i)?' ♥':'')+(S.captain===i?' (Captain)':'')+(p.role==='hound'&&p.wolfSide!==undefined?(p.wolfSide?' (werewolf side)':' (village side)'):''))))),
+$('details',{id:'log',open:open.log},$('summary',{},'Night by night'),S.log.length?$('ul',{},...S.log.map(l=>$('li',{},l))):note('Nothing has happened yet.')))}
+for(const d of app.querySelectorAll('details'))d.ontoggle=()=>open[d.id]=d.open;
+app.append($('div',{class:'row'},$('button',{disabled:!H.length,onclick:()=>{stop();S=JSON.parse(H.pop());migrate();S.sel=[];armed=false;render()}},'Undo'),
+$('button',{onclick:()=>{if(!armed){armed=true;render();return}armed=false;stop();const{text,counts,deal,reveal,events,captainOn}=S;S=Object.assign(fresh(),{text,counts,deal,reveal,events,captainOn});H=[];render()}},armed?'Tap again to end this game':'Quit game')))}
+const key=S.phase+S.step+S.night;if(key!==lastPhase){lastPhase=key;armed=false;scrollTo(0,0)}
+store()}
+const open={village:false,log:false};
+function start(d){load(d);render()}
+hot&&hot.snapshot&&hot.snapshot(()=>({S,H}));
+hot&&hot.ready?hot.ready(start):start(hot&&hot.data);
+</script>
+</body>
+</html>
